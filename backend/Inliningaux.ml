@@ -11,6 +11,7 @@
 (* *********************************************************************)
 
 open AST
+open Camlcoq
 open Datatypes
 open FSetAVL
 open Maps
@@ -20,14 +21,195 @@ open !RTL
 
 module PSet = Make(OrderedPositive)
 
+(** ** Inlining by a table (option [-finline-table]) *)
+
+(* What the table says about one call *)
+type decision = {
+  d_callee : string;
+  d_file : string;
+  d_line : int;
+  d_column : int;
+  d_inlined : decision list option;
+    (* the calls in the inlined copy, or [None] if the call stays *)
+}
+
+(* A call in the source: its file and line, its position in the preprocessed
+   text, and which of the [s_count] calls to the same function on that line it
+   is *)
+type site = {
+  s_file : string; s_line : int; s_pos : int; s_index : int; s_count : int
+}
+
+let fields = String.split_on_char '\t'
+
+let error_in_table file text =
+  Diagnostics.fatal_error Diagnostics.no_loc
+    "%s: not a line of an inlining table: '%s'" file text
+
+(* The name in the source.  GCC names a version that it made of [f] like
+   [f.constprop.0]. *)
+let source_name s =
+  match String.index_opt s '.' with None -> s | Some i -> String.sub s 0 i
+
+(* The table: for each function, the calls that it contains.  All versions of
+   one function go together. *)
+let read_table file =
+  let table = Hashtbl.create 100 and depth = ref 0 in
+  let ic = open_in file in
+  let rec lines acc =
+    match input_line ic with
+    | l -> lines (l :: acc)
+    | exception End_of_file -> close_in ic; List.rev acc in
+  let entry l =
+    match fields l with
+    | [d; what; name; file; line; column] ->
+        begin try (int_of_string d, what, source_name name, file, line, column)
+        with Failure _ -> error_in_table file l end
+    | _ -> error_in_table file l in
+  (* the calls at depth [n], and the entries after them *)
+  let rec calls n = function
+    | (d, what, name, file, line, column) :: rest when d = n ->
+        depth := max !depth n;
+        let (copy, rest) =
+          match what with
+          | "inlined" -> let (l, rest) = calls (n + 1) rest in (Some l, rest)
+          | _ -> (None, rest) in
+        let (others, rest) = calls n rest in
+        ({ d_callee = name; d_file = file; d_line = int_of_string line;
+           d_column = int_of_string column; d_inlined = copy } :: others, rest)
+    | rest -> ([], rest) in
+  let rec functions = function
+    | [] -> ()
+    | (0, "function", name, _, _, _) :: rest ->
+        let (l, rest) = calls 1 rest in
+        let before = try Hashtbl.find table name with Not_found -> [] in
+        Hashtbl.replace table name (before @ l);
+        functions rest
+    | (_, _, name, _, _, _) :: _ -> error_in_table file name in
+  functions (List.map entry (lines []));
+  (table, !depth)
+
+(* The file names of the preprocessor can contain "dir/.." *)
+let normal_path p =
+  let rec go acc = function
+    | [] -> List.rev acc
+    | "." :: l -> go acc l
+    | ".." :: l when acc <> [] && List.hd acc <> ".." && List.hd acc <> "" ->
+        go (List.tl acc) l
+    | x :: l -> go (x :: acc) l in
+  String.concat "/" (go [] (String.split_on_char '/' p))
+
+(* The annotation that [C2C] puts before each call *)
+let re_call =
+  Str.regexp "#call:\\([^:]*\\):\\(.*\\):\\([0-9]+\\):\\([0-9]+\\)$"
+
+let call_annotation = function
+  | Ibuiltin(EF_debug(kind, txt, _), _, _, _) when P.to_int kind = 7 ->
+      let t = extern_atom txt in
+      if Str.string_match re_call t 0 then
+        Some (Str.matched_group 1 t, normal_path (Str.matched_group 2 t),
+              int_of_string (Str.matched_group 3 t),
+              int_of_string (Str.matched_group 4 t))
+      else None
+  | _ -> None
+
+(* The place in the source of each call in a function.  The annotation of a call
+   comes before its arguments.  If these contain calls to the same function,
+   then annotations and calls nest like parentheses. *)
+let sites (f: coq_function) =
+  let before = Hashtbl.create 100 and all = Hashtbl.create 100 in
+  let annotations =
+    PTree.fold (fun l pc i ->
+      List.iter (fun s -> Hashtbl.add before s pc) (successors_instr i);
+      match call_annotation i with
+      | Some ((name, file, line, pos) as a) ->
+          let k = (name, file, line) in
+          let l' = try Hashtbl.find all k with Not_found -> [] in
+          if not (List.mem pos l') then Hashtbl.replace all k (pos :: l');
+          PTree.set pc a l
+      | None -> l) f.fn_code PTree.empty in
+  let rec search name seen nested pc =
+    if Hashtbl.mem seen pc then None else
+    match Hashtbl.find_opt before pc with
+    | None -> None
+    | Some p ->
+        Hashtbl.add seen pc ();
+        let up = search name seen in
+        match PTree.get p annotations with
+        | Some ((n, _, _, _) as a) when n = name ->
+            if nested = 0 then Some a else up (nested - 1) p
+        | _ ->
+            match PTree.get p f.fn_code with
+            | Some (Icall(_, Coq_inr id, _, _, _)) when extern_atom id = name ->
+                up (nested + 1) p
+            | _ -> up nested p in
+  PTree.fold (fun l pc i ->
+    match i with
+    | Icall(_, Coq_inr id, _, _, _) | Itailcall(_, Coq_inr id, _) ->
+        begin match search (extern_atom id) (Hashtbl.create 20) 0 pc with
+        | None -> l
+        | Some (name, file, line, pos) ->
+            let on_line =
+              List.sort compare (Hashtbl.find all (name, file, line)) in
+            let rec index n = function
+              | p :: rest -> if p = pos then n else index (n + 1) rest
+              | [] -> assert false in
+            PTree.set pc { s_file = file; s_line = line; s_pos = pos;
+                           s_index = index 0 on_line;
+                           s_count = List.length on_line } l
+        end
+    | _ -> l) f.fn_code PTree.empty
+
+(* What the table says about the call to [callee] at [s], given what it says
+   about the body around it: the calls in the inlined copy, or [None] to keep
+   the call.  The calls on one line are told apart by their order.  If the
+   table does not have as many there, all that it says about the line goes
+   together, and one that is inlined is enough. *)
+let decide around callee s =
+  let here =
+    List.filter (fun d ->
+      d.d_line = s.s_line && d.d_callee = callee && d.d_file = s.s_file) around in
+  let columns = List.sort_uniq compare (List.map (fun d -> d.d_column) here) in
+  let here =
+    if List.length columns <> s.s_count then here else
+      let c = List.nth columns s.s_index in
+      List.filter (fun d -> d.d_column = c) here in
+  match List.filter (fun d -> d.d_inlined <> None) here with
+  | [] -> None
+  | l -> Some (List.concat (List.map (fun d ->
+           match d.d_inlined with Some l -> l | None -> []) l))
+
+type table = {
+  t_calls : (string, decision list) Hashtbl.t;
+  t_functions : (ident * coq_function) list;
+  t_sites : (ident, site PTree.t) Hashtbl.t; (* filled when needed *)
+}
+
+let sites_of t id f =
+  try Hashtbl.find t.t_sites id
+  with Not_found ->
+    let s = sites f in Hashtbl.add t.t_sites id s; s
+
+let internal_functions (p: program) =
+  List.fold_right (fun idg l ->
+    match idg with
+    | id, Gfun (Internal f) -> (id, f) :: l
+    | _ -> l) p.prog_defs []
+
+(** ** The oracles of the inlining pass *)
+
 type inlining_info = {
   call_cnt : int PTree.t; (* Count the number of direct calls to a function *)
   addr_taken : PSet.t; (* The set of globals which have their address taken *)
+  depth : int; (* How deep inlined calls can nest *)
+  table : table option; (* The inlining table, if one is given *)
 }
 
 let empty_inlining_info = {
   call_cnt = PTree.empty;
   addr_taken = PSet.empty;
+  depth = 0;
+  table = None;
 }
 
 let call_count id io =
@@ -65,8 +247,24 @@ let fun_inline_analysis id io fn =
     | _ -> io in
   PTree.fold inst fn.fn_code io
 
+(* The pass asks for the information again for each function of a program *)
+let last_table = ref None
+
+let table_analysis file (p: program) =
+  match !last_table with
+  | Some (p', io) when p' == p -> io
+  | _ ->
+      let (calls, depth) = read_table file in
+      let io =
+        { empty_inlining_info with
+          depth = depth + 1;
+          table = Some { t_calls = calls;
+                         t_functions = internal_functions p;
+                         t_sites = Hashtbl.create 100 } } in
+      last_table := Some (p, io); io
+
 (* Gather information about the program used for inlining heuristic *)
-let inlining_analysis (p: program) =
+let heuristic_analysis (p: program) =
   if !Clflags.option_finline && !Clflags.option_finline_functions_called_once then
     List.fold_left (fun io idg ->
         match idg with
@@ -75,6 +273,14 @@ let inlining_analysis (p: program) =
         | _ -> io) empty_inlining_info p.prog_defs
   else
     empty_inlining_info
+
+let inlining_analysis (p: program) =
+  match !Clflags.option_finline_table with
+  | Some file -> table_analysis file p
+  | None ->
+      { (heuristic_analysis p) with depth = List.length (internal_functions p) }
+
+let inlining_depth io = Nat.of_int io.depth
 
 (* Test whether a function is static and called only once *)
 let static_called_once id io =
@@ -86,10 +292,86 @@ let static_called_once id io =
 (* To be considered: heuristics based on size of function? *)
 
 let should_inline (io: inlining_info) (id: ident) (f: coq_function) =
-  if !Clflags.option_finline then begin
+  if io.table <> None then
+    not f.fn_sig.sig_cc.cc_vararg
+  else if !Clflags.option_finline then begin
     match C2C.atom_inline id with
     | C2C.Inline -> true
     | C2C.Noinline -> false
     | C2C.No_specifier -> static_called_once id io
   end else
     false
+
+(* Which function is being copied, and what is known about its calls *)
+type inlining_place =
+  | Heuristic of ident list
+      (* the calls in which this copy lies: a function is not inlined into its
+         own inlined copy *)
+  | Table of table * site PTree.t * decision list
+      (* where the calls of this function are, and what the table says *)
+
+(* Dump of what is inlined, in the format of the table; the last field is the
+   position of the call in the preprocessed text *)
+
+let destination : string option ref = ref None
+
+let print_inlining oc t id f decisions =
+  let rec calls depth f id decisions =
+    let s = sites_of t id f in
+    let print pc = function
+      | Icall(_, ros, _, _, _) | Itailcall(_, ros, _) ->
+          let (name, copy, file, line, pos) =
+            match ros, PTree.get pc s with
+            | Coq_inr callee, Some s ->
+                (extern_atom callee,
+                 (match List.assoc_opt callee t.t_functions with
+                  | Some g when not g.fn_sig.sig_cc.cc_vararg ->
+                      begin match decide decisions (extern_atom callee) s with
+                      | Some l -> Some (callee, g, l)
+                      | None -> None
+                      end
+                  | _ -> None),
+                 s.s_file, s.s_line, s.s_pos)
+            | Coq_inr callee, None -> (extern_atom callee, None, "", 0, 0)
+            | Coq_inl _, _ -> ("*", None, "", 0, 0) in
+          Printf.fprintf oc "%d\t%s\t%s\t%s\t%d\t%d\n" depth
+            (if copy = None then "called" else "inlined") name file line pos;
+          begin match copy with
+          | Some (callee, g, l) -> calls (depth + 1) g callee l
+          | None -> ()
+          end
+      | _ -> () in
+    (* [RTLgen] numbers a function from its end to its start *)
+    List.iter (fun (pc, i) -> print pc i) (List.rev (PTree.elements f.fn_code)) in
+  Printf.fprintf oc "0\tfunction\t%s\t\t\t\n" (extern_atom id);
+  calls 1 f id decisions
+
+let inlining_start io (f: coq_function) =
+  match io.table with
+  | None -> Heuristic []
+  | Some t ->
+      let (id, _) = List.find (fun (_, g) -> g == f) t.t_functions in
+      let decisions =
+        try Hashtbl.find t.t_calls (extern_atom id) with Not_found -> [] in
+      begin match !destination with
+      | None -> ()
+      | Some file ->
+          let first = id = fst (List.hd t.t_functions) in
+          let oc = open_out_gen
+            [Open_wronly; Open_creat; (if first then Open_trunc else Open_append)]
+            0o666 file in
+          print_inlining oc t id f decisions; close_out oc
+      end;
+      Table (t, sites_of t id f, decisions)
+
+let inline_call place pc id (f: coq_function) =
+  match place with
+  | Heuristic ids ->
+      if List.mem id ids then None else Some (Heuristic (id :: ids))
+  | Table (t, sites, decisions) ->
+      match PTree.get pc sites with
+      | None -> None
+      | Some s ->
+          match decide decisions (extern_atom id) s with
+          | None -> None
+          | Some l -> Some (Table (t, sites_of t id f, l))

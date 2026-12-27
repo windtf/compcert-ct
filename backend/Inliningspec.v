@@ -336,19 +336,16 @@ with tr_funbody: context -> function -> code -> Prop :=
       ctx.(dstk) >= 0 -> ctx.(dstk) + ctx.(mstk) <= stacksize ->
       tr_funbody ctx f c.
 
-Definition fenv_agree (fe: funenv) : Prop :=
-  forall id f, fe!id = Some f -> fenv!id = Some f.
-
 Section EXPAND_INSTR.
 
-Variable fe: funenv.
-Hypothesis FE: fenv_agree fe.
+Variable rec: option (inlining_place -> context -> function -> mon unit).
 
-Variable rec: forall fe', (size_fenv fe' < size_fenv fe)%nat -> context -> function -> mon unit.
+Variable place: inlining_place.
 
 Hypothesis rec_unchanged:
-  forall fe' (L: (size_fenv fe' < size_fenv fe)%nat) ctx f s x s' i pc,
-  rec fe' L ctx f s = R x s' i ->
+  forall r w ctx f s x s' i pc,
+  rec = Some r ->
+  r w ctx f s = R x s' i ->
   Ple ctx.(dpc) s.(st_nextnode) ->
   Plt pc ctx.(dpc) ->
   s'.(st_code)!pc = s.(st_code)!pc.
@@ -373,7 +370,7 @@ Qed.
 
 Lemma expand_instr_unchanged:
   forall ctx pc instr s x s' i pc',
-  expand_instr fe rec ctx pc instr s = R x s' i ->
+  expand_instr fenv rec place ctx pc instr s = R x s' i ->
   Ple ctx.(dpc) s.(st_nextnode) ->
   Plt pc' s.(st_nextnode) ->
   pc' <> spc ctx pc ->
@@ -382,7 +379,8 @@ Proof.
   generalize set_instr_other; intros A.
   intros. unfold expand_instr in H; destruct instr; eauto.
 (* call *)
-  destruct (can_inline fe s1). eauto.
+  destruct (can_inline fenv rec place pc s1) as [|id f copy P Q [rr [w [R1 R2]]]]. eauto.
+  subst copy.
   monadInv H. unfold inline_function in EQ. monadInv EQ.
   transitivity (s2.(st_code)!pc'). eauto.
   transitivity (s5.(st_code)!pc'). eapply add_moves_unchanged; eauto.
@@ -392,8 +390,9 @@ Proof.
     simpl. monadInv EQ1; simpl. auto.
   monadInv EQ; simpl. monadInv EQ1; simpl. auto.
 (* tailcall *)
-  destruct (can_inline fe s1).
+  destruct (can_inline fenv rec place pc s1) as [|id f copy P Q [rr [w [R1 R2]]]].
   destruct (retinfo ctx) as [[rpc rreg]|]; eauto.
+  subst copy.
   monadInv H. unfold inline_tail_function in EQ. monadInv EQ.
   transitivity (s2.(st_code)!pc'). eauto.
   transitivity (s5.(st_code)!pc'). eapply add_moves_unchanged; eauto.
@@ -408,7 +407,7 @@ Qed.
 
 Lemma iter_expand_instr_unchanged:
   forall ctx pc l s x s' i,
-  mlist_iter2 (expand_instr fe rec ctx) l s = R x s' i ->
+  mlist_iter2 (expand_instr fenv rec place ctx) l s = R x s' i ->
   Ple ctx.(dpc) s.(st_nextnode) ->
   Plt pc s.(st_nextnode) ->
   ~In pc (List.map (spc ctx) (List.map (@fst _ _) l)) ->
@@ -428,7 +427,7 @@ Qed.
 
 Lemma expand_cfg_rec_unchanged:
   forall ctx f s x s' i pc,
-  expand_cfg_rec fe rec ctx f s = R x s' i ->
+  expand_cfg_rec fenv rec place ctx f s = R x s' i ->
   Ple ctx.(dpc) s.(st_nextnode) ->
   Plt pc ctx.(dpc) ->
   s'.(st_code)!pc = s.(st_code)!pc.
@@ -446,9 +445,9 @@ Proof.
 Qed.
 
 Hypothesis rec_spec:
-  forall fe' (L: (size_fenv fe' < size_fenv fe)%nat) ctx f s x s' i c,
-  rec fe' L ctx f s = R x s' i ->
-  fenv_agree fe' ->
+  forall r w ctx f s x s' i c,
+  rec = Some r ->
+  r w ctx f s = R x s' i ->
   Ple (ctx.(dpc) + max_pc_function f) s.(st_nextnode) ->
   ctx.(mreg) = max_reg_function f ->
   Ple (Pos.add ctx.(dreg) ctx.(mreg)) s.(st_nextreg) ->
@@ -475,7 +474,7 @@ Ltac inv_incr :=
 
 Lemma expand_instr_spec:
   forall ctx pc instr s x s' i c,
-  expand_instr fe rec ctx pc instr s = R x s' i ->
+  expand_instr fenv rec place ctx pc instr s = R x s' i ->
   (forall r, instr_defs instr = Some r -> Ple r ctx.(mreg)) ->
   Plt (spc ctx pc) s.(st_nextnode) ->
   Ple (ctx.(dreg) + ctx.(mreg)) s.(st_nextreg) ->
@@ -490,11 +489,11 @@ Proof.
   unfold expand_instr in EXP; destruct instr; simpl in DEFS;
   try (econstructor; eauto; fail).
 (* call *)
-  destruct (can_inline fe s1) as [|id f P Q].
+  destruct (can_inline fenv rec place pc s1) as [|id f copy P Q [rr [w [R1 R2]]]].
   (* not inlined *)
   eapply tr_call; eauto.
   (* inlined *)
-  subst s1.
+  subst s1 copy.
   monadInv EXP. unfold inline_function in EQ; monadInv EQ.
   set (ctx' := callcontext ctx x1 x2 (max_reg_function f) (fn_stacksize f) n r).
   inversion EQ0; inversion EQ1; inversion EQ. inv_incr.
@@ -504,7 +503,6 @@ Proof.
     intros. rewrite S1. eapply set_instr_other; eauto. unfold node; xomega.
     xomega. xomega.
   eapply rec_spec; eauto.
-    red; intros. rewrite PTree.grspec in H. destruct (PTree.elt_eq id0 id); try discriminate. auto.
     simpl. subst s2; simpl in *; xomega.
     simpl. subst s3; simpl in *; xomega.
     simpl. xomega.
@@ -517,7 +515,7 @@ Proof.
   red; simpl. subst s2; simpl in *. xomega.
   red; simpl. split. auto. apply align_le. apply min_alignment_pos.
 (* tailcall *)
-  destruct (can_inline fe s1) as [|id f P Q].
+  destruct (can_inline fenv rec place pc s1) as [|id f copy P Q [rr [w [R1 R2]]]].
   (* not inlined *)
   destruct (retinfo ctx) as [[rpc rreg] | ] eqn:?.
   (* turned into a call *)
@@ -525,7 +523,7 @@ Proof.
   (* preserved *)
   eapply tr_tailcall; eauto.
   (* inlined *)
-  subst s1.
+  subst s1 copy.
   monadInv EXP. unfold inline_function in EQ; monadInv EQ.
   set (ctx' := tailcontext ctx x1 x2 (max_reg_function f) (fn_stacksize f)) in *.
   inversion EQ0; inversion EQ1; inversion EQ. inv_incr.
@@ -534,7 +532,6 @@ Proof.
   eapply add_moves_spec; eauto.
     intros. rewrite S1. eapply set_instr_other; eauto. unfold node; xomega. xomega. xomega.
   eapply rec_spec; eauto.
-    red; intros. rewrite PTree.grspec in H. destruct (PTree.elt_eq id0 id); try discriminate. auto.
     simpl. subst s3; simpl in *. subst s2; simpl in *. xomega.
     simpl. subst s3; simpl in *; xomega.
     simpl. xomega.
@@ -559,7 +556,7 @@ Qed.
 
 Lemma iter_expand_instr_spec:
   forall ctx l s x s' i c,
-  mlist_iter2 (expand_instr fe rec ctx) l s = R x s' i ->
+  mlist_iter2 (expand_instr fenv rec place ctx) l s = R x s' i ->
   list_norepet (List.map (@fst _ _) l) ->
   (forall pc instr r, In (pc, instr) l -> instr_defs instr = Some r -> Ple r ctx.(mreg)) ->
   (forall pc instr, In (pc, instr) l -> Plt (spc ctx pc) s.(st_nextnode)) ->
@@ -606,7 +603,7 @@ Qed.
 
 Lemma expand_cfg_rec_spec:
   forall ctx f s x s' i c,
-  expand_cfg_rec fe rec ctx f s = R x s' i ->
+  expand_cfg_rec fenv rec place ctx f s = R x s' i ->
   Ple (ctx.(dpc) + max_pc_function f) s.(st_nextnode) ->
   ctx.(mreg) = max_reg_function f ->
   Ple (ctx.(dreg) + ctx.(mreg)) s.(st_nextreg) ->
@@ -644,22 +641,20 @@ Qed.
 End EXPAND_INSTR.
 
 Lemma expand_cfg_unchanged:
-  forall fe ctx f s x s' i pc,
-  expand_cfg fe ctx f s = R x s' i ->
+  forall depth place ctx f s x s' i pc,
+  expand_cfg fenv depth place ctx f s = R x s' i ->
   Ple ctx.(dpc) s.(st_nextnode) ->
   Plt pc ctx.(dpc) ->
   s'.(st_code)!pc = s.(st_code)!pc.
 Proof.
-  intros fe0; pattern fe0. apply well_founded_ind with (R := ltof _ size_fenv).
-  apply well_founded_ltof.
-  intros. unfold expand_cfg in H0. rewrite unroll_Fixm in H0.
-  eapply expand_cfg_rec_unchanged; eauto. assumption.
+  induction depth; simpl; intros; eapply expand_cfg_rec_unchanged; eauto.
+  discriminate.
+  simpl; intros r w ctx0 f0 s0 x0 s0' i0 pc0 E. inv E. eapply IHdepth; eauto.
 Qed.
 
 Lemma expand_cfg_spec:
-  forall fe ctx f s x s' i c,
-  expand_cfg fe ctx f s = R x s' i ->
-  fenv_agree fe ->
+  forall depth place ctx f s x s' i c,
+  expand_cfg fenv depth place ctx f s = R x s' i ->
   Ple (ctx.(dpc) + max_pc_function f) s.(st_nextnode) ->
   ctx.(mreg) = max_reg_function f ->
   Ple (ctx.(dreg) + ctx.(mreg)) s.(st_nextreg) ->
@@ -671,11 +666,11 @@ Lemma expand_cfg_spec:
   (forall pc', Ple ctx.(dpc) pc' -> Plt pc' s'.(st_nextnode) -> c!pc' = s'.(st_code)!pc') ->
   tr_funbody ctx f c.
 Proof.
-  intros fe0; pattern fe0. apply well_founded_ind with (R := ltof _ size_fenv).
-  apply well_founded_ltof.
-  intros. unfold expand_cfg in H0. rewrite unroll_Fixm in H0.
-  eapply expand_cfg_rec_spec; eauto.
-  simpl. intros. eapply expand_cfg_unchanged; eauto. assumption.
+  induction depth; simpl; intros; eapply expand_cfg_rec_spec; eauto.
+  discriminate.
+  discriminate.
+  simpl; intros r w ctx0 f0 s0 x0 s0' i0 pc E. inv E. eapply expand_cfg_unchanged; eauto.
+  simpl; intros r w ctx0 f0 s0 x0 s0' i0 c0 E. inv E. eapply IHdepth; eauto.
 Qed.
 
 End INLINING_BODY_SPEC.
@@ -712,15 +707,14 @@ Lemma transf_function_spec:
 Proof.
   intros. unfold transf_function in H.
   set (fenv := funenv_program cunit) in *.
-  destruct (expand_function fenv f initstate) as [ctx s i] eqn:?.
+  destruct (expand_function fenv (inlining_depth (inlining_analysis cunit)) (inlining_start (inlining_analysis cunit) f) f initstate) as [ctx s i] eqn:?.
   destruct (zlt (st_stksize s) Ptrofs.max_unsigned); inv H.
   monadInv Heqr. set (ctx := initcontext x x0 (max_reg_function f) (fn_stacksize f)) in *.
 Opaque initstate.
   destruct INCR3. inversion EQ1. inversion EQ.
   apply tr_function_intro with fenv ctx; auto. exists x, x0. eauto.
   apply funenv_program_compat.
-  eapply expand_cfg_spec with (fe := fenv); eauto.
-    red; auto.
+  eapply expand_cfg_spec; eauto.
     unfold ctx; rewrite <- H1; rewrite <- H2; rewrite <- H3; simpl. xomega.
     unfold ctx; rewrite <- H0; rewrite <- H1; simpl. xomega.
     simpl. xomega.

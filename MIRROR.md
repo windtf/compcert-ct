@@ -15,6 +15,10 @@ archive is `popl20main-p31-p-3371075-artifact-accepted-archive.zip`, with SHA-25
 `8b06490c566bd52ab3665830c9229b0786379617df7244b0ef3bed78d619ec14`. Later commits
 add only this file, `flake.nix` and `flake.lock`.
 
+The branch `per-call-inlining` is not the authors' work either. It lets the inliner
+decide call by call, from a table given with `-finline-table`. All proofs are
+checked again; `backend/Inliningproof.v` is unchanged.
+
 ## License
 
 This is not free software. It comes under the INRIA Non-Commercial License

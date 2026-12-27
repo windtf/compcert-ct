@@ -25,13 +25,27 @@ Require Import Op Registers RTL.
 
 Definition funenv : Type := PTree.t function.
 
-Definition size_fenv (fenv: funenv) := PTree_Properties.cardinal fenv.
-
 Parameter inlining_info: Type.  (* abstract type, implemented on the Caml side *)
 
 Parameter inlining_analysis: program -> inlining_info.
 
 Parameter should_inline: inlining_info -> ident -> function -> bool.
+
+(** Whether a call is inlined is decided for each call, also on the Caml side.
+  An [inlining_place] says where the pass is: which function it copies, and
+  through which inlined calls it got there.  [inline_call] is asked for each
+  call to a function [f] that may be inlined; it answers with the place inside
+  that copy of [f], or [None] to keep the call.  [inlining_depth] bounds how
+  many inlined calls can lie inside one another.  Nothing is assumed about
+  these answers: any of them gives a correct program. *)
+
+Parameter inlining_place: Type.
+
+Parameter inlining_start: inlining_info -> function -> inlining_place.
+
+Parameter inline_call: inlining_place -> node -> ident -> function -> option inlining_place.
+
+Parameter inlining_depth: inlining_info -> nat.
 
 Definition add_globdef (io: inlining_info) (fenv: funenv) (idg: ident * globdef fundef unit) : funenv :=
   match idg with
@@ -269,42 +283,56 @@ Fixpoint add_moves (srcs dsts: list reg) (succ: node): mon node :=
       ret succ
   end.
 
-(** To prevent infinite inlining of a recursive function, when we
-  inline the body of a function [f], this function is removed from the
-  environment of inlinable functions and therefore becomes ineligible
-  for inlining.  This decreases the size (number of entries) of the
-  environment and guarantees termination.  Inlining is, therefore,
-  presented as a well-founded recursion over the size of the environment. *)
+(** To guarantee termination, inlining is a recursion over the number of
+  inlined calls that can still lie inside one another.  A recursive function
+  can therefore be inlined into itself, that many times. *)
 
 Section EXPAND_CFG.
 
 Variable fenv: funenv.
 
-(** The [rec] parameter is the recursor: [rec fenv' P ctx f] copies
-  the body of function [f], with inline expansion within, as governed
-  by context [ctx].  It can only be called for function environments
-  [fenv'] strictly smaller than the current environment [fenv]. *)
+(** The [rec] parameter is the recursor: [rec w ctx f] copies the body of
+  function [f] at place [w], with inline expansion within, as governed
+  by context [ctx].  It is [None] when nothing more can be inlined. *)
 
-Variable rec: forall fenv', (size_fenv fenv' < size_fenv fenv)%nat -> context -> function -> mon unit.
+Variable rec: option (inlining_place -> context -> function -> mon unit).
 
-(** Given a register-or-symbol [ros], can we inline the corresponding call? *)
+(** The place of the function that is being copied. *)
+
+Variable place: inlining_place.
+
+(** Given a register-or-symbol [ros], do we inline the corresponding call at [pc]?
+  If so, [copy] copies the body of the called function. *)
 
 Inductive inline_decision (ros: reg + ident) : Type :=
   | Cannot_inline
-  | Can_inline (id: ident) (f: function) (P: ros = inr reg id) (Q: fenv!id = Some f).
+  | Can_inline (id: ident) (f: function) (copy: context -> function -> mon unit)
+               (P: ros = inr reg id) (Q: fenv!id = Some f)
+               (C: exists r w, rec = Some r /\ copy = r w).
 
-Program Definition can_inline (ros: reg + ident): inline_decision ros :=
+Program Definition can_inline (pc: node) (ros: reg + ident): inline_decision ros :=
   match ros with
   | inl r => Cannot_inline _
-  | inr id => match fenv!id with Some f => Can_inline _ id f _ _ | None => Cannot_inline _ end
+  | inr id =>
+      match fenv!id, rec with
+      | Some f, Some r =>
+          match inline_call place pc id f with
+          | Some w => Can_inline _ id f (r w) _ _ _
+          | None => Cannot_inline _
+          end
+      | _, _ => Cannot_inline _
+      end
   end.
+Next Obligation.
+  eauto.
+Defined.
 
 (** Inlining of a call to function [f].  An appropriate context is
   created, then the CFG of [f] is recursively copied, then moves
   are inserted to copy the arguments of the call to the parameters of [f]. *)
 
-Definition inline_function (ctx: context) (id: ident) (f: function)
-                           (P: PTree.get id fenv = Some f)
+Definition inline_function (ctx: context) (f: function)
+                           (copy: context -> function -> mon unit)
                            (args: list reg)
                            (retpc: node) (retreg: reg) : mon node :=
   let npc := max_pc_function f in
@@ -312,21 +340,21 @@ Definition inline_function (ctx: context) (id: ident) (f: function)
   do dpc <- reserve_nodes npc;
   do dreg <- reserve_regs nreg;
   let ctx' := callcontext ctx dpc dreg nreg f.(fn_stacksize) retpc retreg in
-  do x <- rec (PTree.remove id fenv) (PTree_Properties.cardinal_remove P) ctx' f;
+  do x <- copy ctx' f;
   add_moves (sregs ctx args) (sregs ctx' f.(fn_params)) (spc ctx' f.(fn_entrypoint)).
 
 (** Inlining of a tail call to function [f].  Similar to [inline_function],
   but the new context is different. *)
 
-Definition inline_tail_function (ctx: context) (id: ident) (f: function)
-                               (P: PTree.get id fenv = Some f)
+Definition inline_tail_function (ctx: context) (f: function)
+                               (copy: context -> function -> mon unit)
                                (args: list reg): mon node :=
   let npc := max_pc_function f in
   let nreg := max_reg_function f in
   do dpc <- reserve_nodes npc;
   do dreg <- reserve_regs nreg;
   let ctx' := tailcontext ctx dpc dreg nreg f.(fn_stacksize) in
-  do x <- rec (PTree.remove id fenv) (PTree_Properties.cardinal_remove P) ctx' f;
+  do x <- copy ctx' f;
   add_moves (sregs ctx args) (sregs ctx' f.(fn_params)) (spc ctx' f.(fn_entrypoint)).
 
 (** The instruction generated for a [Ireturn] instruction found in an
@@ -371,16 +399,16 @@ Definition expand_instr (ctx: context) (pc: node) (i: instruction): mon unit :=
       set_instr (spc ctx pc)
                 (Istore chunk (saddr ctx addr) (sregs ctx args) (sreg ctx src) (spc ctx s))
   | Icall sg ros args res s =>
-      match can_inline ros with
+      match can_inline pc ros with
       | Cannot_inline =>
           set_instr (spc ctx pc)
                     (Icall sg (sros ctx ros) (sregs ctx args) (sreg ctx res) (spc ctx s))
-      | Can_inline id f P Q =>
-          do n <- inline_function ctx id f Q args s res;
+      | Can_inline id f copy P Q C =>
+          do n <- inline_function ctx f copy args s res;
           set_instr (spc ctx pc) (Inop n)
       end
   | Itailcall sg ros args =>
-      match can_inline ros with
+      match can_inline pc ros with
       | Cannot_inline =>
           match ctx.(retinfo) with
           | None =>
@@ -390,8 +418,8 @@ Definition expand_instr (ctx: context) (pc: node) (i: instruction): mon unit :=
               set_instr (spc ctx pc)
                         (Icall sg (sros ctx ros) (sregs ctx args) rreg rpc)
           end
-      | Can_inline id f P Q =>
-          do n <- inline_tail_function ctx id f Q args;
+      | Can_inline id f copy P Q C =>
+          do n <- inline_tail_function ctx f copy args;
           set_instr (spc ctx pc) (Inop n)
       end
   | Ibuiltin ef args res s =>
@@ -421,21 +449,25 @@ Definition expand_cfg_rec (ctx: context) (f: function): mon unit :=
 
 End EXPAND_CFG.
 
-(** Here we "tie the knot" of the recursion, taking the fixpoint
-  of [expand_cfg_rec]. *)
+(** Here we "tie the knot" of the recursion. *)
 
-Definition expand_cfg := Fixm size_fenv expand_cfg_rec.
+Fixpoint expand_cfg (fenv: funenv) (depth: nat) (place: inlining_place)
+                    (ctx: context) (f: function) : mon unit :=
+  expand_cfg_rec fenv
+    (match depth with O => None | S d => Some (expand_cfg fenv d) end)
+    place ctx f.
 
 (** Start of the recursion: copy and inline function [f] in the
   initial context. *)
 
-Definition expand_function (fenv: funenv) (f: function): mon context :=
+Definition expand_function (fenv: funenv) (depth: nat) (place: inlining_place)
+                           (f: function): mon context :=
   let npc := max_pc_function f in
   let nreg := max_reg_function f in
   do dpc <- reserve_nodes npc;
   do dreg <- reserve_regs nreg;
   let ctx := initcontext dpc dreg nreg f.(fn_stacksize) in
-  do x <- expand_cfg fenv ctx f;
+  do x <- expand_cfg fenv depth place ctx f;
   ret ctx.
 
 (** ** Inlining in functions and whole programs. *)
@@ -449,7 +481,8 @@ Local Open Scope string_scope.
 
 Definition transf_function (p: program) (f: function) : Errors.res function :=
   let fenv := funenv_program p in
-  let '(R ctx s _) := expand_function fenv f initstate in
+  let io := inlining_analysis p in
+  let '(R ctx s _) := expand_function fenv (inlining_depth io) (inlining_start io f) f initstate in
   if zlt s.(st_stksize) Ptrofs.max_unsigned then
     OK (mkfunction f.(fn_sig)
                    (sregs ctx f.(fn_params))

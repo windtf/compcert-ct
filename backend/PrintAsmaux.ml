@@ -240,7 +240,7 @@ let print_debug_info comment print_line preg_string sp_name oc kind txt args =
   | 6 ->  (* scope annotations *)
       fprintf oc "%s debug: current scopes%a\n"
                  comment print_debug_args args;
-  | _ ->
+  | _ ->  (* 7: place of a call, for the inlining table *)
       ()
 
 (** Inline assembly *)

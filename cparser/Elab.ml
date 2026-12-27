@@ -1668,6 +1668,13 @@ let ctx_constexp = {
 
 (* Elaboration of expressions *)
 
+(* The place of a call in the preprocessed text, as an attribute *)
+
+let call_position pos =
+  Attr("call_position", [AString pos.filename;
+                         AInt (Int64.of_int pos.lineno);
+                         AInt (Int64.of_int pos.byteno)])
+
 let elab_expr ctx loc env a =
 
   let error fmt = error loc fmt in
@@ -1776,7 +1783,7 @@ let elab_expr ctx loc env a =
       (preprocessing) --> __builtin_va_arg(ap, ty)
       (elaboration)   --> __builtin_va_arg(ap, sizeof(ty))
 *)
-  | CALL((VARIABLE "__builtin_va_start" as a1), [a2; a3]) ->
+  | CALL((VARIABLE "__builtin_va_start" as a1), [a2; a3], _) ->
       if not ctx.ctx_vararg then
         error "'va_start' used in function with fixed args";
       let b1,env = elab env a1 in
@@ -1800,7 +1807,7 @@ let elab_expr ctx loc env a =
           (print_typ env) ty (print_typ env) ty'  (print_typ env) ty'  (print_typ env) ty;
       { edesc = ECall(ident, [b2; b3]); etyp = ty },env
 
-  | CALL(a1, al) ->
+  | CALL(a1, al, pos) ->
       let b1,env =
         (* Catch the old-style usage of calling a function without
            having declared it *)
@@ -1832,6 +1839,10 @@ let elab_expr ctx loc env a =
         match args with
         | None -> bl
         | Some proto -> elab_arguments 1 bl proto vararg in
+      (* The type of the called expression says where the call is; see C2C *)
+      let b1 =
+        if !Clflags.option_finline_table = None then b1 else
+          { b1 with etyp = add_attributes_type [call_position pos] b1.etyp } in
       { edesc = ECall(b1, bl'); etyp = res },env
 
   | UNARY(POSINCR, a1) ->

@@ -81,6 +81,10 @@ Extraction Inline RTLgen.ret RTLgen.error RTLgen.bind RTLgen.bind2.
 Extract Inlined Constant Inlining.should_inline => "Inliningaux.should_inline".
 Extract Inlined Constant Inlining.inlining_info => "Inliningaux.inlining_info".
 Extract Inlined Constant Inlining.inlining_analysis => "Inliningaux.inlining_analysis".
+Extract Inlined Constant Inlining.inlining_place => "Inliningaux.inlining_place".
+Extract Inlined Constant Inlining.inlining_start => "Inliningaux.inlining_start".
+Extract Inlined Constant Inlining.inline_call => "Inliningaux.inline_call".
+Extract Inlined Constant Inlining.inlining_depth => "Inliningaux.inlining_depth".
 Extraction Inline Inlining.ret Inlining.bind.
 
 (* Allocation *)

@@ -129,7 +129,7 @@ with expression :=
     (* A CAST can actually be a constructor expression *)
   | CAST : (list spec_elem * decl_type) -> init_expression -> expression
 
-  | CALL : expression -> list expression -> expression
+  | CALL : expression -> list expression -> cabsloc -> expression
   | BUILTIN_VA_ARG : expression -> list spec_elem * decl_type -> expression
   | CONSTANT : constant -> expression
   | VARIABLE : string -> expression

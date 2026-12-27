@@ -35,6 +35,8 @@ let option_mthumb = ref (Configuration.model = "armv7m")
 let option_Osize = ref false
 let option_finline = ref true
 let option_finline_functions_called_once = ref true
+let option_finline_table = ref (None: string option)
+let option_dinlining = ref false
 let option_dprepro = ref false
 let option_dparse = ref false
 let option_dcmedium = ref false
