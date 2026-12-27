@@ -719,27 +719,34 @@ let ewrap = function
   | Errors.Error msg ->
       error "retyping error: %s" (string_of_errmsg msg); ezero
 
-(* For [Callsites], each call to a named function comes after a debug annotation
-   that says where the call is in the source:
-      __builtin_debug(7, "#call:function:filename:lineno:position"), f(...) *)
+(* For [Callsites], each call comes after a debug annotation that says where the
+   call is in the source:
+      __builtin_debug(7, "#call:function:filename:lineno:position"), f(...)
+   The function is "*" in a call through a pointer. *)
 
 let annotate_calls = ref false
 
-let annotate_call env fn call =
+let rec called_function env fn =
   match fn.edesc, Cutil.unroll env fn.etyp with
-  | C.EVar id, C.TFun _ when !annotate_calls ->
-      let rec annotate = function
-        | C.Attr("call_position", [C.AString file; C.AInt line; C.AInt pos]) :: _ ->
-            let text =
-              Printf.sprintf "#call:%s:%s:%Ld:%Ld" id.name file line pos in
-            ewrap (Ctyping.ecomma
-              (Ebuiltin(AST.EF_debug(P.of_int 7, intern_string text, []),
-                        Tnil, Enil, Tvoid))
-              call)
-        | _ :: rest -> annotate rest
-        | [] -> call in
-      annotate (Cutil.attributes_of_type env fn.etyp)
-  | _ -> call
+  | C.EVar id, C.TFun _ -> id.name
+  | C.EUnop((C.Oderef | C.Oaddrof), fn'), _ -> called_function env fn'
+  | _ -> "*"
+
+let annotate_call env fn call =
+  let rec annotate = function
+    | C.Attr("call_position", [C.AString file; C.AInt line; C.AInt pos]) :: _ ->
+        let text =
+          Printf.sprintf "#call:%s:%s:%Ld:%Ld"
+            (called_function env fn) file line pos in
+        ewrap (Ctyping.ecomma
+          (Ebuiltin(AST.EF_debug(P.of_int 7, intern_string text, []),
+                    Tnil, Enil, Tvoid))
+          call)
+    | _ :: rest -> annotate rest
+    | [] -> call in
+  if !annotate_calls
+  then annotate (Cutil.attributes_of_type env fn.etyp)
+  else call
 
 let rec convertExpr env e =
   match e.edesc with
