@@ -33,12 +33,9 @@ type decision = {
     (* the calls in the inlined copy, or [None] if the call stays *)
 }
 
-(* A call in the source: its file and line, its position in the preprocessed
-   text, and which of the [s_count] calls to the same function on that line it
-   is *)
-type site = {
-  s_file : string; s_line : int; s_pos : int; s_index : int; s_count : int
-}
+(* Where a call is in the source.  The column is that in the preprocessed
+   text. *)
+type site = { s_file : string; s_line : int; s_column : int }
 
 let fields = String.split_on_char '\t'
 
@@ -113,9 +110,10 @@ let call_annotation = function
   | Ibuiltin(EF_debug(kind, txt, _), _, _, _) when P.to_int kind = 7 ->
       let t = extern_atom txt in
       if Str.string_match re_call t 0 then
-        Some (Str.matched_group 1 t, normal_path (Str.matched_group 2 t),
-              int_of_string (Str.matched_group 3 t),
-              int_of_string (Str.matched_group 4 t))
+        Some (Str.matched_group 1 t,
+              { s_file = normal_path (Str.matched_group 2 t);
+                s_line = int_of_string (Str.matched_group 3 t);
+                s_column = int_of_string (Str.matched_group 4 t) })
       else None
   | _ -> None
 
@@ -142,16 +140,12 @@ let calls_in (f: coq_function) =
    If these contain calls to the same function, then annotations and calls nest
    like parentheses. *)
 let sites (f: coq_function) =
-  let before = Hashtbl.create 100 and all = Hashtbl.create 100 in
+  let before = Hashtbl.create 100 in
   let annotations =
     PTree.fold (fun l pc i ->
       List.iter (fun s -> Hashtbl.add before s pc) (successors_instr i);
       match call_annotation i with
-      | Some ((name, file, line, pos) as a) ->
-          let k = (name, file, line) in
-          let l' = try Hashtbl.find all k with Not_found -> [] in
-          if not (List.mem pos l') then Hashtbl.replace all k (pos :: l');
-          PTree.set pc a l
+      | Some a -> PTree.set pc a l
       | None -> l) f.fn_code PTree.empty in
   let rec search name seen nested pc =
     if Hashtbl.mem seen pc then None else
@@ -161,24 +155,14 @@ let sites (f: coq_function) =
         Hashtbl.add seen pc ();
         let up = search name seen in
         match PTree.get p annotations with
-        | Some ((n, _, _, _) as a) when n = name ->
-            if nested = 0 then Some a else up (nested - 1) p
+        | Some (n, site) when n = name ->
+            if nested = 0 then Some site else up (nested - 1) p
         | _ ->
             match PTree.get p f.fn_code with
             | Some i when called_function i = Some name -> up (nested + 1) p
             | _ -> up nested p in
-  let site (pc, name) =
-    match search name (Hashtbl.create 20) 0 pc with
-    | None -> None
-    | Some (name, file, line, pos) ->
-        let on_line =
-          List.sort compare (Hashtbl.find all (name, file, line)) in
-        let rec index n = function
-          | p :: rest -> if p = pos then n else index (n + 1) rest
-          | [] -> assert false in
-        Some { s_file = file; s_line = line; s_pos = pos;
-               s_index = index 0 on_line; s_count = List.length on_line } in
-  List.map (fun (pc, name) -> (name, site (pc, name))) (calls_in f)
+  List.map (fun (pc, name) -> (name, search name (Hashtbl.create 20) 0 pc))
+    (calls_in f)
 
 (* The same for all functions of a file; [Callsites] sets it before the program
    without annotations is compiled *)
@@ -192,18 +176,13 @@ let record_sites (p: program) =
 
 (* What the table says about the call to [callee] at [s], given what it says
    about the body around it: the calls in the inlined copy, or [None] to keep
-   the call.  The calls on one line are told apart by their order.  If the
-   table does not have as many there, all that it says about the line goes
-   together, and one that is inlined is enough. *)
+   the call.  All that the table says about one place goes together, and one
+   entry that is inlined is enough. *)
 let decide around callee s =
   let here =
     List.filter (fun d ->
-      d.d_line = s.s_line && d.d_callee = callee && d.d_file = s.s_file) around in
-  let columns = List.sort_uniq compare (List.map (fun d -> d.d_column) here) in
-  let here =
-    if List.length columns <> s.s_count then here else
-      let c = List.nth columns s.s_index in
-      List.filter (fun d -> d.d_column = c) here in
+      d.d_line = s.s_line && d.d_column = s.s_column
+      && d.d_callee = callee && d.d_file = s.s_file) around in
   match List.filter (fun d -> d.d_inlined <> None) here with
   | [] -> None
   | l -> Some (List.concat (List.map (fun d ->
@@ -343,8 +322,7 @@ type inlining_place =
   | Table of table * site PTree.t * decision list
       (* where the calls of this function are, and what the table says *)
 
-(* Dump of what is inlined, in the format of the table; the last field is the
-   position of the call in the preprocessed text *)
+(* Dump of what is inlined, in the format of the table *)
 
 let destination : string option ref = ref None
 
@@ -366,13 +344,13 @@ let print_inlining oc t id f decisions =
             | _ -> None
             end
         | _ -> None in
-      let (file, line, pos) =
+      let (file, line, column) =
         match site with
-        | Some s -> (s.s_file, s.s_line, s.s_pos)
+        | Some s -> (s.s_file, s.s_line, s.s_column)
         | None -> ("", 0, 0) in
       Printf.fprintf oc "%d\t%s\t%s\t%s\t%d\t%d\n" depth
         (match copy with None -> "called" | Some _ -> "inlined")
-        name file line pos;
+        name file line column;
       match copy with
       | Some (id, g, l) -> calls (depth + 1) g id l
       | None -> () in

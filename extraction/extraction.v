@@ -135,6 +135,7 @@ Extract Constant Cabs.cabsloc =>
 "{ lineno : int;
    filename: string;
    byteno: int;
+   column: int;
    ident : int;
  }".
 Extract Inlined Constant Cabs.string => "String.t".

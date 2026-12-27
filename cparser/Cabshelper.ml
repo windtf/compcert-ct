@@ -19,6 +19,7 @@ open Cabs
 let cabslu = {lineno = -10;
 	      filename = "cabs loc unknown";
 	      byteno = -10;
+	      column = -10;
               ident = 0}
 
 (*********** HELPER FUNCTIONS **********)

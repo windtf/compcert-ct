@@ -730,7 +730,7 @@ let ewrap = function
 
 (* For [Callsites], each call comes after a debug annotation that says where the
    call is in the source:
-      __builtin_debug(7, "#call:function:filename:lineno:position"), f(...)
+      __builtin_debug(7, "#call:function:filename:lineno:column"), f(...)
    The function is "*" in a call through a pointer. *)
 
 let annotate_calls = ref false
@@ -743,10 +743,10 @@ let rec called_function env fn =
 
 let annotate_call env fn call =
   let rec annotate = function
-    | C.Attr("call_position", [C.AString file; C.AInt line; C.AInt pos]) :: _ ->
+    | C.Attr("call_position", [C.AString file; C.AInt line; C.AInt column]) :: _ ->
         let text =
           Printf.sprintf "#call:%s:%s:%Ld:%Ld"
-            (called_function env fn) file line pos in
+            (called_function env fn) file line column in
         ewrap (Ctyping.ecomma
           (Ebuiltin(AST.EF_debug(P.of_int 7, intern_string text, []),
                     Tnil, Enil, Tvoid))

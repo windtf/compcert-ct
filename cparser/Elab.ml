@@ -1668,12 +1668,64 @@ let ctx_constexp = {
 
 (* Elaboration of expressions *)
 
-(* The place of a call in the preprocessed text, as an attribute *)
+(* With an inlining table, the type of the function that is called says where
+   the call is in the preprocessed text, as an attribute; see C2C.
+   For GCC, a call that is itself an argument of another call is where that
+   other call is, unless its value is converted for it.  The same holds here.
+   It is converted if the parameter does not have the same type, and even if
+   that is another name of the same type. *)
 
 let call_position pos =
   Attr("call_position", [AString pos.filename;
                          AInt (Int64.of_int pos.lineno);
-                         AInt (Int64.of_int pos.byteno)])
+                         AInt (Int64.of_int pos.column)])
+
+let rec place_call env place fn args =
+  let signature fn =
+    match unroll env fn.etyp with
+    | TPtr(ty, _) -> unroll env ty
+    | ty -> ty in
+  let converted fn = function
+    | Some (_, ty) ->
+        let only keep = function
+          | TNamed(name, attrs) -> TNamed(name, List.filter keep attrs)
+          | ty -> change_attributes_type env (List.filter keep) ty in
+        begin match signature fn with
+        | TFun(res, _, _, _) ->
+            only (fun a -> class_of_attribute a = Attr_type) ty
+            <> only (fun _ -> false) res
+        | _ -> true
+        end
+    | None ->
+        match signature fn with
+        | TFun(res, _, _, _) ->
+            begin match unroll env res with
+            | TInt(ik, _) -> sizeof_ikind ik < 4
+            | TFloat(FFloat, _) -> true
+            | _ -> false
+            end
+        | _ -> true in
+  let rec share param arg =
+    match arg.edesc with
+    | ECast(ty, arg') when param <> None
+        && compatible_types AttrIgnoreTop env ty arg'.etyp ->
+        { arg with edesc = ECast(ty, share param arg') }
+    | ECall(fn, args) when not (converted fn param) ->
+        let (fn, args) = place_call env place fn args in
+        { arg with edesc = ECall(fn, args) }
+    | _ -> arg in
+  let rec go params args =
+    match params, args with
+    | param :: params, arg :: args -> share (Some param) arg :: go params args
+    | [], arg :: args -> share None arg :: go [] args
+    | _, [] -> [] in
+  let args =
+    match signature fn with
+    | TFun(_, Some params, _, _) -> go params args
+    | _ -> args in
+  let set_place attrs =
+    place :: List.filter (function Attr("call_position", _) -> false | _ -> true) attrs in
+  ({ fn with etyp = change_attributes_type env set_place fn.etyp }, args)
 
 let elab_expr ctx loc env a =
 
@@ -1839,10 +1891,9 @@ let elab_expr ctx loc env a =
         match args with
         | None -> bl
         | Some proto -> elab_arguments 1 bl proto vararg in
-      (* The type of the called expression says where the call is; see C2C *)
-      let b1 =
-        if !Clflags.option_finline_table = None then b1 else
-          { b1 with etyp = add_attributes_type [call_position pos] b1.etyp } in
+      let (b1, bl') =
+        if !Clflags.option_finline_table = None then (b1, bl')
+        else place_call env (call_position pos) b1 bl' in
       { edesc = ECall(b1, bl'); etyp = res },env
 
   | UNARY(POSINCR, a1) ->

@@ -205,7 +205,9 @@ let rec change_attributes_type env (f: attributes -> attributes) t =
   | TNamed(s, a) ->
       let t1 = unroll env t in
       let t2 = change_attributes_type env f t1 in
-      if t2 = t1 then t else t2         (* avoid useless expansion *)
+      (* avoid useless expansion *)
+      let t3 = TNamed(s, f a) in
+      if t2 = t1 then t else if t2 = unroll env t3 then t3 else t2
   | TStruct(s, a) -> TStruct(s, f a)
   | TUnion(s, a) -> TUnion(s, f a)
   | TEnum(s, a) -> TEnum(s, f a)
@@ -333,6 +335,7 @@ let combine_types mode env t1 t2 =
     | _ -> () in
 
   let rec comp m t1 t2 =
+    if t1 = t2 then t2 (* and its name stays *) else
     match t1, t2 with
     | TVoid a1, TVoid a2 ->
         TVoid(comp_attr m a1 a2)

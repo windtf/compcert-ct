@@ -121,6 +121,7 @@ let currentLoc =
     Cabs.({ lineno   = p.Lexing.pos_lnum;
             filename = p.Lexing.pos_fname;
             byteno   = p.Lexing.pos_cnum;
+            column   = p.Lexing.pos_cnum - p.Lexing.pos_bol + 1;
             ident    = getident ();})
 
 (* Error reporting *)

@@ -16,8 +16,16 @@ archive is `popl20main-p31-p-3371075-artifact-accepted-archive.zip`, with SHA-25
 add only this file, `flake.nix` and `flake.lock`.
 
 The branch `per-call-inlining` is not the authors' work either. It lets the inliner
-decide call by call, from a table given with `-finline-table`. All proofs are
-checked again; `backend/Inliningproof.v` is unchanged.
+decide call by call, from a table given with `-finline-table`. It names each call
+by its line and column in the preprocessed text. All proofs are checked again;
+`backend/Inliningproof.v` is unchanged.
+
+With `-fstubs`, the compiler reads only the functions that have an entry in the
+table and those that are to be inlined into them. Every other function in the
+file becomes a declaration before parsing (`driver/Stubs.ml`), as if it were in
+another file. The proved passes start from the program that is left, so their
+theorems are about that program. The step itself is not proved, like the parser;
+`-dstubs` writes the text that it leaves.
 
 ## License
 
