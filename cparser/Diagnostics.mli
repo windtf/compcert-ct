@@ -78,6 +78,12 @@ val fatal_error_raw : ('a, out_channel, unit, 'b) format4 -> 'a
 val warning_help : string
 (** Help string for all warning options *)
 
+val quietly : (unit -> 'a) -> 'a
+(** Run a function without reporting its warnings and its errors, other than fatal ones *)
+
+val warning_as_error : warning_type -> unit -> unit
+(** Report this warning as an error from now on *)
+
 val warning_options : (Commandline.pattern * Commandline.action) list
 (** List of all options for diagnostics *)
 

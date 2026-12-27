@@ -27,6 +27,8 @@ val unroll : Env.t -> typ -> typ
 
 (* Attributes *)
 
+val normalize_attrname : string -> string
+  (* The name of an attribute without the underscores: [__name__] is [name] *)
 val add_attributes : attributes -> attributes -> attributes
   (* Union of two sets of attributes *)
 val remove_attributes : attributes -> attributes -> attributes

@@ -344,10 +344,14 @@ let pp_loc fmt (filename,lineno) =
   else
     fprintf fmt "%tccomp:%t " bc rsc
 
+let quiet = ref false
+
 let error key loc fmt =
-  incr num_errors;
-  kfprintf (pp_key key)
-    err_formatter ("%a%terror:%t %t" ^^ fmt) pp_loc loc rc rsc bc
+  if !quiet then ifprintf err_formatter fmt else begin
+    incr num_errors;
+    kfprintf (pp_key key)
+      err_formatter ("%a%terror:%t %t" ^^ fmt) pp_loc loc rc rsc bc
+  end
 
 let fatal_error key loc fmt =
   incr num_errors;
@@ -362,11 +366,17 @@ let warning loc ty fmt =
       error key loc fmt
   | FatalErrorMsg ->
       fatal_error key loc fmt
-  | WarningMsg ->
+  | WarningMsg when not !quiet ->
       incr num_warnings;
       kfprintf (pp_key key)
         err_formatter ("%a%twarning:%t %t" ^^ fmt) pp_loc loc mc rsc bc
-  | SuppressedMsg -> ifprintf err_formatter fmt
+  | WarningMsg | SuppressedMsg -> ifprintf err_formatter fmt
+
+let quietly f =
+  quiet := true;
+  match f () with
+  | r -> quiet := false; r
+  | exception e -> quiet := false; raise e
 
 let error loc fmt =
   if !error_fatal || error_limit_reached ()then

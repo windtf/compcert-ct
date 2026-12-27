@@ -45,7 +45,7 @@ let read_file sourcefile =
   close_in ic;
   text
 
-let preprocessed_file transfs name sourcefile =
+let preprocessed_file ?(select = fun _ text -> text) transfs name sourcefile =
   Diagnostics.reset();
   (* Reading the whole file at once may seem costly, but seems to be
      the simplest / most robust way of accessing the text underlying
@@ -53,7 +53,7 @@ let preprocessed_file transfs name sourcefile =
      Plus, I note that reading the whole file into memory leads to a
      speed increase: "make -C test" speeds up by 3 seconds out of 40
      on my machine. *)
-  let text = read_file sourcefile in
+  let text = select name (read_file sourcefile) in
   let p =
       let t = parse_transformations transfs in
       let rec inf = Datatypes.S inf in

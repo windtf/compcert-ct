@@ -15,8 +15,10 @@
 
 (* Entry point for the library: parse, elaborate, and transform *)
 
-val preprocessed_file: string -> string -> string -> C.program
+val preprocessed_file:
+  ?select:(string -> string -> string) -> string -> string -> string -> C.program
 
 (* first arg: desired transformations
    second arg: source file name before preprocessing
-   third arg: file after preprocessing *)
+   third arg: file after preprocessing
+   select: what to do with the text before it is parsed (first arg: file name) *)

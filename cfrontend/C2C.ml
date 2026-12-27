@@ -43,6 +43,15 @@ type atom_info =
 
 let decl_atom : (AST.ident, atom_info) Hashtbl.t = Hashtbl.create 103
 
+(* With the option -fstubs: the functions that are to be compiled, and those that
+   are only there to be inlined into them.  The latter count as static, so that
+   no code is left of them if no call is. *)
+let is_root name =
+  match !Cleanup.roots with Some r -> r name | None -> false
+
+let is_helper name =
+  match !Cleanup.roots with Some r -> not (r name) | None -> false
+
 let atom_is_static a =
   try
     (Hashtbl.find decl_atom a).a_storage = C.Storage_static
@@ -1153,6 +1162,13 @@ let rec convertStmt env s =
       unsupported "nested blocks"; Csyntax.Sskip
   | C.Sdecl _ ->
       unsupported "inner declarations"; Csyntax.Sskip
+  | C.Sasm(attrs, "", outputs, inputs, clobber)
+    when List.for_all (fun (_, kind, _) -> kind <> "" && kind.[0] = '+') outputs ->
+      (* No instructions, and each output is also an input, so nothing changes.
+         This stands in C code to keep a compiler from optimizing. *)
+      List.fold_right (fun (_, _, e) s ->
+        Csyntax.Ssequence(Csyntax.Sdo (convertExpr env e), s))
+        inputs Csyntax.Sskip
   | C.Sasm(attrs, txt, outputs, inputs, clobber) ->
       if not !Clflags.option_finline_asm then
         unsupported "inline 'asm' statement (consider adding option [-finline-asm])";
@@ -1215,7 +1231,8 @@ let convertFundef loc env fd =
       No_specifier in
   Debug.atom_global fd.fd_name id';
   Hashtbl.add decl_atom id'
-    { a_storage = fd.fd_storage;
+    { a_storage =
+        if is_helper fd.fd_name.name then C.Storage_static else fd.fd_storage;
       a_alignment = None;
       a_sections = Sections.for_function env id' fd.fd_attrib;
       a_access = Sections.Access_default;
@@ -1434,7 +1451,9 @@ let cleanupGlobals p =
 
 let public_globals gl =
   List.fold_left
-    (fun accu (id, g) -> if atom_is_static id then accu else id :: accu)
+    (fun accu (id, g) ->
+      if atom_is_static id && not (is_root (extern_atom id))
+      then accu else id :: accu)
     [] gl
 
 (** Convert a [C.program] into a [Csyntax.program] *)

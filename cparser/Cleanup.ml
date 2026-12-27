@@ -123,18 +123,23 @@ let add_enum e =
    Externally-visible globals include a minima:
    - Definitions of functions, unless "static" or "inline".
    - Declaration of variables with default storage.
+   With the option -fstubs, [roots] says which functions are to be compiled,
+   and these count as visible instead.
 *)
+
+let roots : (string -> bool) option ref = ref None
 
 let visible_decl (sto, id, ty, init) =
   sto = Storage_default &&
   match ty with TFun _ -> false | _ -> true
 
 let visible_fundef f =
-  match f.fd_storage with
-  | Storage_default -> not f.fd_inline
-  | Storage_extern -> true
-  | Storage_static -> false
-  | Storage_auto | Storage_register -> assert false
+  match !roots, f.fd_storage with
+  | Some is_root, _ -> is_root f.fd_name.C.name
+  | None, Storage_default -> not f.fd_inline
+  | None, Storage_extern -> true
+  | None, Storage_static -> false
+  | None, (Storage_auto | Storage_register) -> assert false
 
 let rec add_init_globdecls accu = function
   | [] -> accu

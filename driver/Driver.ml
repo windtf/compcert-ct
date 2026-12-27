@@ -49,6 +49,7 @@ let compile_c_file sourcename ifile ofile =
   set_dest PrintCminor.destination option_dcminor ".cm";
   set_dest Inliningaux.destination option_dinlining ".inlining";
   set_dest Callsites.destination option_dinlining ".calls.c";
+  set_dest Stubs.destination option_dstubs ".stubs.i";
   set_dest PrintRTL.destination option_drtl ".rtl";
   set_dest Regalloc.destination_alloctrace option_dalloctrace ".alloctrace";
   set_dest PrintLTL.destination option_dltl ".ltl";
@@ -203,6 +204,10 @@ Processing options:
                  'function', 'inlined' or 'called', the name of the function,
                  and the file, line and column of the call.  What is inlined
                  into an inlined call follows it, one level deeper.
+  -fstubs        Compile only the functions that have an entry in the table of
+                 -finline-table, with what it inlines into them.  All other
+                 functions become declarations, and what is wrong with their
+                 bodies does not matter.
 Code generation options: (use -fno-<opt> to turn off -f<opt>)
   -ffpu          Use FP registers for some integer operations [on]
   -fsmall-data <n>  Set maximal size <n> for allocation in small data area
@@ -224,6 +229,7 @@ Code generation options: (use -fno-<opt> to turn off -f<opt>)
   -dinlining     Save what was inlined in <file>.inlining, in the format of
                  -finline-table, and the Clight code with the place of each
                  call in <file>.calls.c
+  -dstubs        Save the text that -fstubs leaves in <file>.stubs.i
   -drtl          Save RTL at various optimization points in <file>.rtl.<n>
   -dltl          Save LTL after register allocation in <file>.ltl
   -dmach         Save generated Mach code in <file>.mach
@@ -336,6 +342,7 @@ let cmdline_actions =
   Exact "-dclight", Set option_dclight;
   Exact "-dcminor", Set option_dcminor;
   Exact "-dinlining", Set option_dinlining;
+  Exact "-dstubs", Set option_dstubs;
   Exact "-drtl", Set option_drtl;
   Exact "-dltl", Set option_dltl;
   Exact "-dalloctrace", Set option_dalloctrace;
@@ -373,6 +380,9 @@ let cmdline_actions =
   @ f_opt "cse" option_fcse
   @ f_opt "redundancy" option_fredundancy
   @ [Exact "-finline-table", String (fun s -> option_finline_table := Some s)]
+  @ [Exact "-fstubs", Unit (fun () ->
+       option_fstubs := true;
+       Diagnostics.warning_as_error Diagnostics.Implicit_function_declaration ())]
   @ f_opt "inline" option_finline
   @ f_opt "inline-functions-called-once" option_finline_functions_called_once
 (* Code generation options *)

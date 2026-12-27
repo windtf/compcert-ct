@@ -14,3 +14,6 @@
 (* *********************************************************************)
 
 val program : C.program -> C.program
+
+val roots : (string -> bool) option ref
+  (* if set, the functions to be compiled, with all that they need *)
