@@ -89,6 +89,12 @@ let read_table file =
   functions (List.map entry (lines []));
   (table, !depth)
 
+let internal_functions (p: program) =
+  List.fold_right (fun idg l ->
+    match idg with
+    | id, Gfun (Internal f) -> (id, f) :: l
+    | _ -> l) p.prog_defs []
+
 (* The file names of the preprocessor can contain "dir/.." *)
 let normal_path p =
   let rec go acc = function
@@ -99,7 +105,7 @@ let normal_path p =
     | x :: l -> go (x :: acc) l in
   String.concat "/" (go [] (String.split_on_char '/' p))
 
-(* The annotation that [C2C] puts before each call *)
+(* The annotation that [C2C] puts before each call, for [Callsites] *)
 let re_call =
   Str.regexp "#call:\\([^:]*\\):\\(.*\\):\\([0-9]+\\):\\([0-9]+\\)$"
 
@@ -113,9 +119,21 @@ let call_annotation = function
       else None
   | _ -> None
 
-(* The place in the source of each call in a function.  The annotation of a call
-   comes before its arguments.  If these contain calls to the same function,
-   then annotations and calls nest like parentheses. *)
+(* The calls in a function, in an order that annotations do not change: [RTLgen]
+   numbers the instructions in the order in which it makes them *)
+let calls_in (f: coq_function) =
+  let callee = function Coq_inr id -> Some id | Coq_inl _ -> None in
+  let calls =
+    PTree.fold (fun l pc i ->
+      match i with
+      | Icall(_, ros, _, _, _) | Itailcall(_, ros, _) -> (pc, callee ros) :: l
+      | _ -> l) f.fn_code [] in
+  List.sort (fun (p, _) (q, _) -> compare (P.to_int q) (P.to_int p)) calls
+
+(* The place in the source of each call in a function with annotations, in the
+   order of [calls_in].  The annotation of a call comes before its arguments.
+   If these contain calls to the same function, then annotations and calls nest
+   like parentheses. *)
 let sites (f: coq_function) =
   let before = Hashtbl.create 100 and all = Hashtbl.create 100 in
   let annotations =
@@ -143,22 +161,30 @@ let sites (f: coq_function) =
             | Some (Icall(_, Coq_inr id, _, _, _)) when extern_atom id = name ->
                 up (nested + 1) p
             | _ -> up nested p in
-  PTree.fold (fun l pc i ->
-    match i with
-    | Icall(_, Coq_inr id, _, _, _) | Itailcall(_, Coq_inr id, _) ->
-        begin match search (extern_atom id) (Hashtbl.create 20) 0 pc with
-        | None -> l
-        | Some (name, file, line, pos) ->
-            let on_line =
-              List.sort compare (Hashtbl.find all (name, file, line)) in
-            let rec index n = function
-              | p :: rest -> if p = pos then n else index (n + 1) rest
-              | [] -> assert false in
-            PTree.set pc { s_file = file; s_line = line; s_pos = pos;
-                           s_index = index 0 on_line;
-                           s_count = List.length on_line } l
-        end
-    | _ -> l) f.fn_code PTree.empty
+  let site pc id =
+    match search (extern_atom id) (Hashtbl.create 20) 0 pc with
+    | None -> None
+    | Some (name, file, line, pos) ->
+        let on_line =
+          List.sort compare (Hashtbl.find all (name, file, line)) in
+        let rec index n = function
+          | p :: rest -> if p = pos then n else index (n + 1) rest
+          | [] -> assert false in
+        Some { s_file = file; s_line = line; s_pos = pos;
+               s_index = index 0 on_line; s_count = List.length on_line } in
+  List.map (fun (pc, callee) ->
+    (callee, match callee with Some id -> site pc id | None -> None))
+    (calls_in f)
+
+(* The same for all functions of a file; [Callsites] sets it before the program
+   without annotations is compiled *)
+let recorded : (ident, (ident option * site option) list) Hashtbl.t =
+  Hashtbl.create 100
+
+let record_sites (p: program) =
+  Hashtbl.clear recorded;
+  List.iter (fun (id, f) -> Hashtbl.add recorded id (sites f))
+    (internal_functions p)
 
 (* What the table says about the call to [callee] at [s], given what it says
    about the body around it: the calls in the inlined copy, or [None] to keep
@@ -188,13 +214,16 @@ type table = {
 let sites_of t id f =
   try Hashtbl.find t.t_sites id
   with Not_found ->
-    let s = sites f in Hashtbl.add t.t_sites id s; s
-
-let internal_functions (p: program) =
-  List.fold_right (fun idg l ->
-    match idg with
-    | id, Gfun (Internal f) -> (id, f) :: l
-    | _ -> l) p.prog_defs []
+    let calls = calls_in f in
+    let known = try Hashtbl.find recorded id with Not_found -> [] in
+    if List.map snd calls <> List.map fst known then
+      Diagnostics.fatal_error Diagnostics.no_loc
+        "the calls in function '%s' are not known" (extern_atom id);
+    let s =
+      List.fold_left2 (fun s (pc, _) (_, site) ->
+        match site with Some site -> PTree.set pc site s | None -> s)
+        PTree.empty calls known in
+    Hashtbl.add t.t_sites id s; s
 
 (** ** The oracles of the inlining pass *)
 
@@ -318,31 +347,32 @@ let destination : string option ref = ref None
 let print_inlining oc t id f decisions =
   let rec calls depth f id decisions =
     let s = sites_of t id f in
-    let print pc = function
-      | Icall(_, ros, _, _, _) | Itailcall(_, ros, _) ->
-          let (name, copy, file, line, pos) =
-            match ros, PTree.get pc s with
-            | Coq_inr callee, Some s ->
-                (extern_atom callee,
-                 (match List.assoc_opt callee t.t_functions with
-                  | Some g when not g.fn_sig.sig_cc.cc_vararg ->
-                      begin match decide decisions (extern_atom callee) s with
-                      | Some l -> Some (callee, g, l)
-                      | None -> None
-                      end
-                  | _ -> None),
-                 s.s_file, s.s_line, s.s_pos)
-            | Coq_inr callee, None -> (extern_atom callee, None, "", 0, 0)
-            | Coq_inl _, _ -> ("*", None, "", 0, 0) in
-          Printf.fprintf oc "%d\t%s\t%s\t%s\t%d\t%d\n" depth
-            (if copy = None then "called" else "inlined") name file line pos;
-          begin match copy with
-          | Some (callee, g, l) -> calls (depth + 1) g callee l
-          | None -> ()
-          end
-      | _ -> () in
-    (* [RTLgen] numbers a function from its end to its start *)
-    List.iter (fun (pc, i) -> print pc i) (List.rev (PTree.elements f.fn_code)) in
+    let print (pc, callee) =
+      let site = PTree.get pc s in
+      let copy =
+        match callee, site with
+        | Some id, Some site ->
+            begin match List.assoc_opt id t.t_functions with
+            | Some g when not g.fn_sig.sig_cc.cc_vararg ->
+                begin match decide decisions (extern_atom id) site with
+                | Some l -> Some (id, g, l)
+                | None -> None
+                end
+            | _ -> None
+            end
+        | _ -> None in
+      let (file, line, pos) =
+        match site with
+        | Some s -> (s.s_file, s.s_line, s.s_pos)
+        | None -> ("", 0, 0) in
+      Printf.fprintf oc "%d\t%s\t%s\t%s\t%d\t%d\n" depth
+        (match copy with None -> "called" | Some _ -> "inlined")
+        (match callee with Some id -> extern_atom id | None -> "*")
+        file line pos;
+      match copy with
+      | Some (id, g, l) -> calls (depth + 1) g id l
+      | None -> () in
+    List.iter print (calls_in f) in
   Printf.fprintf oc "0\tfunction\t%s\t\t\t\n" (extern_atom id);
   calls 1 f id decisions
 

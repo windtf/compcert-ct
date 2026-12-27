@@ -68,6 +68,7 @@ let parse_c_file sourcename ifile =
   let csyntax = Timing.time "CompCert C generation" C2C.convertProgram ast in
   (* Save CompCert C AST if requested *)
   PrintCsyntax.print_if csyntax;
+  if !option_finline_table <> None then Callsites.record ast;
   csyntax
 
 let init () =

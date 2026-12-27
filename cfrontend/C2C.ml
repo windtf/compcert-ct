@@ -719,15 +719,16 @@ let ewrap = function
   | Errors.Error msg ->
       error "retyping error: %s" (string_of_errmsg msg); ezero
 
-(* With a table of inlining decisions, each call to a named function comes
-   after a debug annotation that says where the call is in the source:
-      __builtin_debug(7, "#call:function:filename:lineno:position"), f(...)
-   [Inliningaux] uses it to look the call up in the table. *)
+(* For [Callsites], each call to a named function comes after a debug annotation
+   that says where the call is in the source:
+      __builtin_debug(7, "#call:function:filename:lineno:position"), f(...) *)
 
-let mark_call env fn call =
+let annotate_calls = ref false
+
+let annotate_call env fn call =
   match fn.edesc, Cutil.unroll env fn.etyp with
-  | C.EVar id, C.TFun _ ->
-      let rec mark = function
+  | C.EVar id, C.TFun _ when !annotate_calls ->
+      let rec annotate = function
         | C.Attr("call_position", [C.AString file; C.AInt line; C.AInt pos]) :: _ ->
             let text =
               Printf.sprintf "#call:%s:%s:%Ld:%Ld" id.name file line pos in
@@ -735,9 +736,9 @@ let mark_call env fn call =
               (Ebuiltin(AST.EF_debug(P.of_int 7, intern_string text, []),
                         Tnil, Enil, Tvoid))
               call)
-        | _ :: rest -> mark rest
+        | _ :: rest -> annotate rest
         | [] -> call in
-      mark (Cutil.attributes_of_type env fn.etyp)
+      annotate (Cutil.attributes_of_type env fn.etyp)
   | _ -> call
 
 let rec convertExpr env e =
@@ -963,7 +964,7 @@ let rec convertExpr env e =
           if va && not !Clflags.option_fvararg_calls then
             unsupported "call to variable-argument function (consider adding option [-fvararg-calls])"
       end;
-      mark_call env fn
+      annotate_call env fn
         (ewrap (Ctyping.ecall (convertExpr env fn) (convertExprList env args)))
 
 and convertLvalue env e =

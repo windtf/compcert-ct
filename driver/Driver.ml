@@ -48,6 +48,7 @@ let compile_c_file sourcename ifile ofile =
   set_dest PrintClight.destination option_dclight ".light.c";
   set_dest PrintCminor.destination option_dcminor ".cm";
   set_dest Inliningaux.destination option_dinlining ".inlining";
+  set_dest Callsites.destination option_dinlining ".calls.c";
   set_dest PrintRTL.destination option_drtl ".rtl";
   set_dest Regalloc.destination_alloctrace option_dalloctrace ".alloctrace";
   set_dest PrintLTL.destination option_dltl ".ltl";
@@ -221,7 +222,8 @@ Code generation options: (use -fno-<opt> to turn off -f<opt>)
   -dclight       Save generated Clight in <file>.light.c
   -dcminor       Save generated Cminor in <file>.cm
   -dinlining     Save what was inlined in <file>.inlining, in the format of
-                 -finline-table
+                 -finline-table, and the Clight code with the place of each
+                 call in <file>.calls.c
   -drtl          Save RTL at various optimization points in <file>.rtl.<n>
   -dltl          Save LTL after register allocation in <file>.ltl
   -dmach         Save generated Mach code in <file>.mach
