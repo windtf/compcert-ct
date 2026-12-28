@@ -619,7 +619,28 @@ let rec elab_specifier ?(only = false) loc env specifier =
   and tyspecs = ref []
   and typedef = ref false in
 
-  let do_specifier = function
+  (* As in GCC, an alignment written right after the closing brace of a
+     struct or union belongs to the struct or union, whose size it then
+     rounds up, and not to the variable or type name being defined. *)
+  let after_body = ref false
+  and body_attr = ref [] in
+
+  let do_specifier spec =
+    let after = !after_body in
+    after_body :=
+      begin match spec with
+      | SpecType (Cabs.Tstruct_union(_, _, Some _, _)) -> true
+      | SpecCV (CV_ATTR _) -> after
+      | _ -> false
+      end;
+    match spec with
+  | SpecCV (CV_ATTR (GCC_ATTR _ as a)) when after ->
+      let (alignment, others) =
+        List.partition
+          (function Attr(("aligned"|"__aligned__"), _) -> true | _ -> false)
+          (elab_attribute env a) in
+      body_attr := add_attributes alignment !body_attr;
+      attr := add_attributes others !attr
   | SpecCV cv ->
       restrict := cv = CV_RESTRICT;
       attr := add_attributes (elab_cvspec env cv) !attr
@@ -663,7 +684,7 @@ let rec elab_specifier ?(only = false) loc env specifier =
     let (ta, nta) =
       List.partition (fun a -> class_of_attribute a = Attr_struct) !attr in
     attr := nta;
-    ta in
+    add_attributes !body_attr ta in
 
   (* Now interpret the list of type specifiers.  Much of this code
      is stolen from CIL. *)
